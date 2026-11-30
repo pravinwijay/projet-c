@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="460" font-family="sans-serif" font-size="12">
+<rect width="760" height="460" fill="white"/>
+<text x="305.0" y="22" text-anchor="middle" font-size="15" font-weight="bold">Recherche par egalite (stockage opt)</text>
+<line x1="80.0" y1="40" x2="80.0" y2="400" stroke="#ddd"/>
+<text x="80.0" y="418" text-anchor="middle">1e3</text>
+<line x1="230.0" y1="40" x2="230.0" y2="400" stroke="#ddd"/>
+<text x="230.0" y="418" text-anchor="middle">1e4</text>
+<line x1="380.0" y1="40" x2="380.0" y2="400" stroke="#ddd"/>
+<text x="380.0" y="418" text-anchor="middle">1e5</text>
+<line x1="530.0" y1="40" x2="530.0" y2="400" stroke="#ddd"/>
+<text x="530.0" y="418" text-anchor="middle">1e6</text>
+<line x1="80" y1="400.0" x2="530" y2="400.0" stroke="#ddd"/>
+<text x="72" y="404.0" text-anchor="end">1e-2</text>
+<line x1="80" y1="328.0" x2="530" y2="328.0" stroke="#ddd"/>
+<text x="72" y="332.0" text-anchor="end">1e-1</text>
+<line x1="80" y1="256.0" x2="530" y2="256.0" stroke="#ddd"/>
+<text x="72" y="260.0" text-anchor="end">1e0</text>
+<line x1="80" y1="184.0" x2="530" y2="184.0" stroke="#ddd"/>
+<text x="72" y="188.0" text-anchor="end">1e1</text>
+<line x1="80" y1="112.0" x2="530" y2="112.0" stroke="#ddd"/>
+<text x="72" y="116.0" text-anchor="end">1e2</text>
+<line x1="80" y1="40.0" x2="530" y2="40.0" stroke="#ddd"/>
+<text x="72" y="44.0" text-anchor="end">1e3</text>
+<text x="305.0" y="445" text-anchor="middle">N (nombre de lignes, log)</text>
+<text x="18" y="220.0" text-anchor="middle" transform="rotate(-90 18 220.0)">temps par requete (us)</text>
+<polyline fill="none" stroke-width="2" stroke="#d62728" points="80.0,294.7 125.2,275.9 184.8,227.5 230.0,209.8 275.2,185.1 334.8,156.8 380.0,134.8 425.2,107.8 484.8,66.4 530.0,41.7"/>
+<circle cx="80.0" cy="294.7" r="3" fill="#d62728"/>
+<circle cx="125.2" cy="275.9" r="3" fill="#d62728"/>
+<circle cx="184.8" cy="227.5" r="3" fill="#d62728"/>
+<circle cx="230.0" cy="209.8" r="3" fill="#d62728"/>
+<circle cx="275.2" cy="185.1" r="3" fill="#d62728"/>
+<circle cx="334.8" cy="156.8" r="3" fill="#d62728"/>
+<circle cx="380.0" cy="134.8" r="3" fill="#d62728"/>
+<circle cx="425.2" cy="107.8" r="3" fill="#d62728"/>
+<circle cx="484.8" cy="66.4" r="3" fill="#d62728"/>
+<circle cx="530.0" cy="41.7" r="3" fill="#d62728"/>
+<line x1="545" y1="50" x2="570" y2="50" stroke="#d62728" stroke-width="3"/>
+<text x="576" y="54">full scan O(N)</text>
+<polyline fill="none" stroke-width="2" stroke="#1f77b4" points="80.0,348.2 125.2,345.0 184.8,338.4 230.0,333.4 275.2,333.1 334.8,327.9 380.0,322.6 425.2,314.6 484.8,300.2 530.0,291.3"/>
+<circle cx="80.0" cy="348.2" r="3" fill="#1f77b4"/>
+<circle cx="125.2" cy="345.0" r="3" fill="#1f77b4"/>
+<circle cx="184.8" cy="338.4" r="3" fill="#1f77b4"/>
+<circle cx="230.0" cy="333.4" r="3" fill="#1f77b4"/>
+<circle cx="275.2" cy="333.1" r="3" fill="#1f77b4"/>
+<circle cx="334.8" cy="327.9" r="3" fill="#1f77b4"/>
+<circle cx="380.0" cy="322.6" r="3" fill="#1f77b4"/>
+<circle cx="425.2" cy="314.6" r="3" fill="#1f77b4"/>
+<circle cx="484.8" cy="300.2" r="3" fill="#1f77b4"/>
+<circle cx="530.0" cy="291.3" r="3" fill="#1f77b4"/>
+<line x1="545" y1="72" x2="570" y2="72" stroke="#1f77b4" stroke-width="3"/>
+<text x="576" y="76">B+ tree O(log N)</text>
+<polyline fill="none" stroke-width="2" stroke="#2ca02c" points="80.0,372.6 125.2,374.1 184.8,371.1 230.0,369.3 275.2,366.5 334.8,368.8 380.0,357.3 425.2,350.8 484.8,330.6 530.0,322.0"/>
+<circle cx="80.0" cy="372.6" r="3" fill="#2ca02c"/>
+<circle cx="125.2" cy="374.1" r="3" fill="#2ca02c"/>
+<circle cx="184.8" cy="371.1" r="3" fill="#2ca02c"/>
+<circle cx="230.0" cy="369.3" r="3" fill="#2ca02c"/>
+<circle cx="275.2" cy="366.5" r="3" fill="#2ca02c"/>
+<circle cx="334.8" cy="368.8" r="3" fill="#2ca02c"/>
+<circle cx="380.0" cy="357.3" r="3" fill="#2ca02c"/>
+<circle cx="425.2" cy="350.8" r="3" fill="#2ca02c"/>
+<circle cx="484.8" cy="330.6" r="3" fill="#2ca02c"/>
+<circle cx="530.0" cy="322.0" r="3" fill="#2ca02c"/>
+<line x1="545" y1="94" x2="570" y2="94" stroke="#2ca02c" stroke-width="3"/>
+<text x="576" y="98">hash O(1)</text>
+</svg>
