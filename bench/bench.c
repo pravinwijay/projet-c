@@ -2,8 +2,14 @@
  * Benchmark : mesure les opérations typiques pour différentes tailles N.
  * Compilé deux fois (bench_naive / bench_opt) : seul le stockage change.
  *
+ * Scénario exact pour comparer AVEC vs SANS index :
+ *   - `id_idx`   et `id_sans_idx`   ont exactement les mêmes valeurs (0..N-1).
+ *   - `sal_idx`  et `sal_sans_idx`  ont exactement les mêmes valeurs.
+ *   - On crée les index UNIQUEMENT sur `id_idx` (Hash + B+Tree) et `sal_idx` (B+Tree).
+ *   - On appelle la fonction normale `select_values()` : le moteur choisit
+ *     tout seul l'index sur `*_idx` et le parcours complet sur `*_sans_idx`.
+ *
  * Sortie CSV : backend,operation,n,repetitions,total_ms,us_par_op
- * Usage : ./bin/bench_xxx [N_max]
  */
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
@@ -13,7 +19,9 @@
 
 static uint64_t rng_state = 0x2545F4914F6CDD1DULL;
 static uint32_t rnd(void) {
-    rng_state ^= rng_state << 13; rng_state ^= rng_state >> 7; rng_state ^= rng_state << 17;
+    rng_state ^= rng_state << 13;
+    rng_state ^= rng_state >> 7;
+    rng_state ^= rng_state << 17;
     return (uint32_t)(rng_state >> 32);
 }
 
@@ -24,68 +32,99 @@ static double now_ms(void) {
 }
 
 static const char* backend;
-static volatile size_t sink;   /* empêche le compilateur de supprimer les requêtes */
+static volatile size_t sink;
 
 static void report(const char* op, size_t n, size_t reps, double ms) {
     printf("%s,%s,%zu,%zu,%.3f,%.4f\n", backend, op, n, reps, ms, ms * 1000.0 / (double)reps);
     fflush(stdout);
 }
 
-/* Exécute `reps` requêtes avec un plan imposé et rapporte le temps moyen. */
-typedef Condition (*CondGen)(size_t n);
-
-static void bench_query(const Table* t, const char* op, size_t n, size_t reps,
-                        CondGen gen, AccessPath plan) {
-    double t0 = now_ms();
-    for (size_t i = 0; i < reps; i++) {
-        ResultSet rs = select_values_with_plan(t, gen(n), plan, NULL);
-        sink += rs.count;
-        free_result(&rs);
-    }
-    report(op, n, reps, now_ms() - t0);
-}
-
-static Condition gen_id_eq(size_t n)  { return (Condition){ "id", OP_EQ, val_int((int32_t)(rnd() % n)) }; }
-/* salaire uniforme dans [1500, 10000[ -> "salaire < 1585" sélectionne ~1 % des lignes */
-static Condition gen_sal_range(size_t n) {
-    (void)n;
-    return (Condition){ "salaire", OP_LT, val_float(1585.0f) };
-}
-
 static void run(size_t n) {
-    Column cols[] = { {"id", TYPE_INT}, {"nom", TYPE_STRING}, {"age", TYPE_INT}, {"salaire", TYPE_FLOAT} };
-    Table* t = create_table_struct("bench", cols, 4);
+    Column cols[] = {
+        {"id_idx",       TYPE_INT},    /* aura un index Hash + B+ tree */
+        {"id_sans_idx",  TYPE_INT},    /* SANS index (mêmes valeurs)   */
+        {"nom",          TYPE_STRING},
+        {"sal_idx",      TYPE_FLOAT},  /* aura un index B+ tree        */
+        {"sal_sans_idx", TYPE_FLOAT}   /* SANS index (mêmes valeurs)   */
+    };
+    Table* t = create_table_struct("bench", cols, 5);
     char buf[32];
 
     /* 1. Insertion de N lignes */
     double t0 = now_ms();
     for (size_t i = 0; i < n; i++) {
         snprintf(buf, sizeof buf, "user_%u", rnd() % 1000000u);
-        Value row[] = { val_int((int32_t)i), val_str(buf), val_int(18 + (int32_t)(rnd() % 50)),
-                        val_float(1500.0f + (float)(rnd() % 850000) / 100.0f) };
+        float sal = 1500.0f + (float)(rnd() % 850000) / 100.0f;
+        Value row[] = {
+            val_int((int32_t)i),
+            val_int((int32_t)i),
+            val_str(buf),
+            val_float(sal),
+            val_float(sal)
+        };
         insert_row(t, row);
     }
     report("insert", n, n, now_ms() - t0);
 
-    /* 2. Construction des index */
-    t0 = now_ms(); create_index(t, "id", INDEX_HASH);       report("build_hash", n, n, now_ms() - t0);
-    t0 = now_ms(); create_index(t, "id", INDEX_BTREE);      report("build_btree", n, n, now_ms() - t0);
-    t0 = now_ms(); create_index(t, "salaire", INDEX_BTREE); report("build_btree_float", n, n, now_ms() - t0);
+    /* 2. Création des index uniquement sur id_idx et sal_idx */
+    t0 = now_ms(); create_index(t, "id_idx",  INDEX_HASH);  report("build_hash",        n, n, now_ms() - t0);
+    t0 = now_ms(); create_index(t, "id_idx",  INDEX_BTREE); report("build_btree",       n, n, now_ms() - t0);
+    t0 = now_ms(); create_index(t, "sal_idx", INDEX_BTREE); report("build_btree_float", n, n, now_ms() - t0);
 
-    /* 3. Égalité sur une clé unique : scan vs hash vs B+ tree */
     size_t scan_reps = n >= 100000 ? 50 : 200;
-    bench_query(t, "select_eq_scan",  n, scan_reps, gen_id_eq, PLAN_FULL_SCAN);
-    bench_query(t, "select_eq_hash",  n, 200000,    gen_id_eq, PLAN_HASH_INDEX);
-    bench_query(t, "select_eq_btree", n, 200000,    gen_id_eq, PLAN_BTREE_INDEX);
 
-    /* 4. Intervalle (~1 % de sélectivité) : scan vs B+ tree */
-    bench_query(t, "select_range_scan",  n, scan_reps, gen_sal_range, PLAN_FULL_SCAN);
-    bench_query(t, "select_range_btree", n, 2000,      gen_sal_range, PLAN_BTREE_INDEX);
+    /* 3. SELECT WHERE égalité : colonne SANS index vs colonne AVEC index */
+    t0 = now_ms();
+    for (size_t i = 0; i < scan_reps; i++) {
+        Condition c = { "id_sans_idx", OP_EQ, val_int((int32_t)(rnd() % n)) };
+        ResultSet rs = select_values(t, c);   /* pas d'index -> Full Scan automatique */
+        sink += rs.count;
+        free_result(&rs);
+    }
+    report("select_eq_sans_index", n, scan_reps, now_ms() - t0);
+
+    t0 = now_ms();
+    for (size_t i = 0; i < 200000; i++) {
+        Condition c = { "id_idx", OP_EQ, val_int((int32_t)(rnd() % n)) };
+        ResultSet rs = select_values(t, c);   /* index Hash choisi automatiquement */
+        sink += rs.count;
+        free_result(&rs);
+    }
+    report("select_eq_hash", n, 200000, now_ms() - t0);
+
+    t0 = now_ms();
+    for (size_t i = 0; i < 200000; i++) {
+        Condition c = { "id_idx", OP_EQ, val_int((int32_t)(rnd() % n)) };
+        ResultSet rs = select_values_with_plan(t, c, PLAN_BTREE_INDEX, NULL);
+        sink += rs.count;
+        free_result(&rs);
+    }
+    report("select_eq_btree", n, 200000, now_ms() - t0);
+
+    /* 4. SELECT WHERE intervalle (~1 % des lignes) : SANS index vs AVEC B+ tree */
+    t0 = now_ms();
+    for (size_t i = 0; i < scan_reps; i++) {
+        Condition c = { "sal_sans_idx", OP_LT, val_float(1585.0f) };
+        ResultSet rs = select_values(t, c);   /* pas d'index -> Full Scan */
+        sink += rs.count;
+        free_result(&rs);
+    }
+    report("select_range_sans_index", n, scan_reps, now_ms() - t0);
+
+    t0 = now_ms();
+    for (size_t i = 0; i < 2000; i++) {
+        Condition c = { "sal_idx", OP_LT, val_float(1585.0f) };
+        ResultSet rs = select_values(t, c);   /* B+ tree choisi automatiquement */
+        sink += rs.count;
+        free_result(&rs);
+    }
+    report("select_range_btree", n, 2000, now_ms() - t0);
 
     /* 5. Accès direct à une ligne par son identifiant */
     size_t get_reps = 2000;
     t0 = now_ms();
-    for (size_t i = 0; i < get_reps; i++) sink += (size_t)get_row(t, rnd() % n)[0].as.int_val;
+    for (size_t i = 0; i < get_reps; i++)
+        sink += (size_t)get_row(t, rnd() % n)[0].as.int_val;
     report("get_row", n, get_reps, now_ms() - t0);
 
     free_table(t);

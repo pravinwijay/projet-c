@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Génère des graphiques SVG (log-log) et un tableau Markdown à partir
-du CSV du benchmark. Aucune dépendance externe (pas besoin de matplotlib)."""
+"""Trace les courbes de performance avec matplotlib (PNG) à partir du CSV
+généré par le benchmark C, et produit un tableau récapitulatif Markdown."""
 import csv
-import math
+import os
 import sys
 from collections import defaultdict
 
-COLORS = ["#d62728", "#1f77b4", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b"]
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 
 
 def load(path):
@@ -15,83 +17,98 @@ def load(path):
         for row in csv.DictReader(f):
             backend = "naive" if row["backend"].startswith("naive") else "opt"
             data[(backend, row["operation"])].append((int(row["n"]), float(row["us_par_op"])))
+    for k in data:
+        data[k].sort()
     return data
 
 
-def svg_chart(title, ylabel, series, out_path):
-    """series : liste de (label, [(x, y)])"""
-    W, H, ML, MR, MT, MB = 760, 460, 80, 230, 40, 60
-    pts = [(x, y) for _, s in series for x, y in s if y > 0]
-    if not pts:
-        return
-    lx = [math.log10(x) for x, _ in pts]
-    ly = [math.log10(y) for _, y in pts]
-    x0, x1 = math.floor(min(lx)), math.ceil(max(lx))
-    y0, y1 = math.floor(min(ly)), math.ceil(max(ly))
-    if y0 == y1:
-        y1 += 1
+def plot_chart(title, ylabel, series, out_path, logy=True):
+    fig, ax = plt.subplots(figsize=(7.5, 4.6), dpi=150)
+    markers = ["o", "s", "^", "D"]
+    for i, (label, pts, color) in enumerate(series):
+        if not pts:
+            continue
+        xs = [x for x, _ in pts]
+        ys = [y for _, y in pts]
+        ax.plot(xs, ys, marker=markers[i % len(markers)], linewidth=2,
+                markersize=5, label=label, color=color)
 
-    def px(x):
-        return ML + (math.log10(x) - x0) / (x1 - x0) * (W - ML - MR)
-
-    def py(y):
-        return H - MB - (math.log10(y) - y0) / (y1 - y0) * (H - MT - MB)
-
-    o = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" '
-         f'font-family="sans-serif" font-size="12">',
-         f'<rect width="{W}" height="{H}" fill="white"/>',
-         f'<text x="{W/2 - MR/2 + ML/2}" y="22" text-anchor="middle" font-size="15" '
-         f'font-weight="bold">{title}</text>']
-    for e in range(x0, x1 + 1):
-        x = ML + (e - x0) / (x1 - x0) * (W - ML - MR)
-        o.append(f'<line x1="{x}" y1="{MT}" x2="{x}" y2="{H-MB}" stroke="#ddd"/>')
-        o.append(f'<text x="{x}" y="{H-MB+18}" text-anchor="middle">1e{e}</text>')
-    for e in range(y0, y1 + 1):
-        y = H - MB - (e - y0) / (y1 - y0) * (H - MT - MB)
-        o.append(f'<line x1="{ML}" y1="{y}" x2="{W-MR}" y2="{y}" stroke="#ddd"/>')
-        o.append(f'<text x="{ML-8}" y="{y+4}" text-anchor="end">1e{e}</text>')
-    o.append(f'<text x="{(ML + W - MR)/2}" y="{H-15}" text-anchor="middle">N (nombre de lignes, log)</text>')
-    o.append(f'<text x="18" y="{(MT + H - MB)/2}" text-anchor="middle" '
-             f'transform="rotate(-90 18 {(MT + H - MB)/2})">{ylabel}</text>')
-    for i, (label, s) in enumerate(series):
-        c = COLORS[i % len(COLORS)]
-        s = sorted(p for p in s if p[1] > 0)
-        o.append('<polyline fill="none" stroke-width="2" stroke="%s" points="%s"/>'
-                 % (c, " ".join(f"{px(x):.1f},{py(y):.1f}" for x, y in s)))
-        for x, y in s:
-            o.append(f'<circle cx="{px(x):.1f}" cy="{py(y):.1f}" r="3" fill="{c}"/>')
-        ly_ = MT + 10 + i * 22
-        o.append(f'<line x1="{W-MR+15}" y1="{ly_}" x2="{W-MR+40}" y2="{ly_}" stroke="{c}" stroke-width="3"/>')
-        o.append(f'<text x="{W-MR+46}" y="{ly_+4}">{label}</text>')
-    o.append("</svg>")
-    with open(out_path, "w") as f:
-        f.write("\n".join(o))
+    ax.set_xscale("log")
+    if logy:
+        ax.set_yscale("log")
+    ax.set_title(title, fontsize=12, fontweight="bold")
+    ax.set_xlabel("Taille de la table N (nombre de lignes, échelle log)")
+    ax.set_ylabel(ylabel)
+    ax.grid(True, which="both", linestyle="--", alpha=0.4)
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(out_path)
+    plt.close(fig)
 
 
 def main():
-    data = load(sys.argv[1])
-    out = sys.argv[2] if len(sys.argv) > 2 else "."
+    csv_path = sys.argv[1]
+    out = sys.argv[2] if len(sys.argv) > 2 else "results"
+    os.makedirs(out, exist_ok=True)
+    data = load(csv_path)
     d = lambda b, op: data.get((b, op), [])
 
-    svg_chart("Insertion : liste chainee vs tableau dynamique", "temps par insertion (us)",
-              [("naive (liste)", d("naive", "insert")), ("opt (tableau)", d("opt", "insert"))],
-              f"{out}/insert.svg")
-    svg_chart("Full scan (WHERE id = x) : effet du cache", "temps par requete (us)",
-              [("scan naive (liste)", d("naive", "select_eq_scan")),
-               ("scan opt (tableau)", d("opt", "select_eq_scan"))],
-              f"{out}/scan.svg")
-    svg_chart("Recherche par egalite (stockage opt)", "temps par requete (us)",
-              [("full scan O(N)", d("opt", "select_eq_scan")),
-               ("B+ tree O(log N)", d("opt", "select_eq_btree")),
-               ("hash O(1)", d("opt", "select_eq_hash"))],
-              f"{out}/equality.svg")
-    svg_chart("Requete par intervalle (~1 % des lignes)", "temps par requete (us)",
-              [("full scan O(N)", d("opt", "select_range_scan")),
-               ("B+ tree O(log N + k)", d("opt", "select_range_btree"))],
-              f"{out}/range.svg")
-    svg_chart("Acces direct get_row(id)", "temps par acces (us)",
-              [("naive (liste) O(N)", d("naive", "get_row")), ("opt (tableau) O(1)", d("opt", "get_row"))],
-              f"{out}/get_row.svg")
+    # 1. Comparaison principale attendue par le prof : SELECT WHERE avec vs sans index (égalité)
+    plot_chart(
+        "SELECT WHERE col = x : colonne SANS index vs AVEC index",
+        "Temps moyen par requête (µs, log)",
+        [
+            ("Colonne SANS index — Full Scan O(N)", d("opt", "select_eq_sans_index"), "#d62728"),
+            ("Colonne AVEC index B+ tree — O(log N)", d("opt", "select_eq_btree"), "#ff7f0e"),
+            ("Colonne AVEC index Hash — O(1)", d("opt", "select_eq_hash"), "#2ca02c"),
+        ],
+        f"{out}/select_index_vs_sans_index.png",
+    )
+
+    # 2. Même comparaison en échelle linéaire sur Y pour voir visuellement l'explosion O(N) vs plat O(1)
+    plot_chart(
+        "SELECT WHERE col = x (échelle linéaire : explosion sans index)",
+        "Temps moyen par requête (µs)",
+        [
+            ("Colonne SANS index — Full Scan O(N)", d("opt", "select_eq_sans_index"), "#d62728"),
+            ("Colonne AVEC index Hash — O(1)", d("opt", "select_eq_hash"), "#2ca02c"),
+        ],
+        f"{out}/select_linear.png",
+        logy=False,
+    )
+
+    # 3. Requête par intervalle : colonne sans index vs B+ tree
+    plot_chart(
+        "SELECT WHERE salaire < 1585 (~1 % des lignes) : SANS index vs B+ tree",
+        "Temps moyen par requête (µs, log)",
+        [
+            ("Colonne SANS index — Full Scan O(N)", d("opt", "select_range_sans_index"), "#d62728"),
+            ("Colonne AVEC index B+ tree — O(log N + k)", d("opt", "select_range_btree"), "#1f77b4"),
+        ],
+        f"{out}/range.png",
+    )
+
+    # 4. Comparaison structure sous-optimale vs optimale : insertion
+    plot_chart(
+        "Insertion d'une ligne : Liste chaînée (naïf) vs Tableau dynamique (opt)",
+        "Temps moyen par insertion (µs, log)",
+        [
+            ("Liste chaînée — O(N) par insertion", d("naive", "insert"), "#d62728"),
+            ("Tableau dynamique — O(1) amorti", d("opt", "insert"), "#1f77b4"),
+        ],
+        f"{out}/insert.png",
+    )
+
+    # 5. Full scan : liste chaînée vs tableau contigu (effet du cache CPU)
+    plot_chart(
+        "Full Scan (sans index) : Liste chaînée vs Tableau contigu",
+        "Temps moyen par requête (µs, log)",
+        [
+            ("Liste chaînée (pointer chasing)", d("naive", "select_eq_sans_index"), "#d62728"),
+            ("Tableau dynamique contigu (cache-friendly)", d("opt", "select_eq_sans_index"), "#1f77b4"),
+        ],
+        f"{out}/scan_cache.png",
+    )
 
     # Tableau Markdown récapitulatif
     ops = sorted({op for _, op in data})
@@ -104,7 +121,7 @@ def main():
                 m = dict(d(b, op))
                 if m:
                     f.write(f"| {op} | {b} | " + " | ".join(f"{m[n]:.3f}" if n in m else "-" for n in ns) + " |\n")
-    print(f"Graphiques SVG et summary.md ecrits dans {out}/")
+    print(f"Graphiques matplotlib PNG et summary.md écrits dans {out}/")
 
 
 if __name__ == "__main__":

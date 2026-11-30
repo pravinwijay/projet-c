@@ -12,7 +12,7 @@ leurs performances.
 make            # compile tout (demo, tests, bench) dans bin/
 make demo       # démonstration de l'API
 make test       # tests unitaires, avec ASan/UBSan, sur les 2 implémentations
-make bench      # benchmark complet -> results/*.csv, results/*.svg, results/summary.md
+make bench      # benchmark complet -> results/*.csv, results/*.png (matplotlib), results/summary.md
 ```
 
 Chaque programme existe en deux variantes : `bin/xxx_naive` (liste chaînée) et
@@ -129,64 +129,54 @@ I = nombre d'index sur la table.
 
 ## Analyse de performance
 
-Machine : Mac (Apple clang 21, `-O3`). Table de 4 colonnes
-(`id INT`, `nom STRING`, `age INT`, `salaire FLOAT`), données pseudo-aléatoires
-reproductibles. Les temps sont **par opération, en microsecondes**. Le
-tableau complet est dans `results/summary.md`, les données brutes dans
-`results/all.csv`.
+Machine : Mac (Apple clang 21, `-O3`). Table de 5 colonnes où les colonnes
+`id_idx` / `id_sans_idx` et `sal_idx` / `sal_sans_idx` contiennent exactement
+les mêmes valeurs : seules `id_idx` et `sal_idx` sont indexées, afin de comparer
+directement un `SELECT WHERE` sur une colonne indexée face à une colonne non
+indexée lorsque la taille $N$ de la table augmente. Les graphiques sont générés
+en Python avec `matplotlib` (`bench/plot.py`).
 
 | Opération (µs/op) | N = 10 000 | N = 200 000 | N = 1 000 000 |
 |---|---|---|---|
-| insert, naïf | 5,8 | **108,8** | (non mesurable en temps raisonnable) |
-| insert, optimisé | 0,049 | **0,050** | 0,049 |
-| get_row, naïf | 7,2 | 106,5 | – |
-| get_row, optimisé | 0,002 | 0,005 | 0,008 |
-| `id = x`, full scan naïf | 16,0 | 279,2 | – |
-| `id = x`, full scan optimisé | 4,4 | 114,4 | 945,7 |
-| `id = x`, B+ tree | 0,084 | 0,153 | 0,324 |
-| `id = x`, hash | 0,027 | 0,048 | 0,121 |
-| `salaire < s` (~1 %), full scan | 5,1 | 117,4 | 957,2 |
-| `salaire < s` (~1 %), B+ tree | 0,29 | 6,7 | 32,7 |
+| insert, naïf (liste chaînée) | 4,2 | **77,3** | (non mesurable en temps raisonnable) |
+| insert, optimisé (tableau) | 0,053 | **0,049** | 0,049 |
+| `SELECT WHERE` `=`, colonne **sans index** (naïf) | 14,2 | 278,7 | – |
+| `SELECT WHERE` `=`, colonne **sans index** (optimisé) | 5,0 | 148,2 | **1 153,5** |
+| `SELECT WHERE` `=`, colonne **avec B+ tree** | 0,078 | 0,162 | **0,291** |
+| `SELECT WHERE` `=`, colonne **avec Hash** | 0,028 | 0,055 | **0,122** |
+| `SELECT WHERE` `<`, colonne **sans index** (~1 %) | 5,5 | 155,3 | **1 153,8** |
+| `SELECT WHERE` `<`, colonne **avec B+ tree** (~1 %) | 0,32 | 6,4 | **32,3** |
 
-### Graphiques
+### Graphiques (Python / matplotlib)
+
+![SELECT avec vs sans index (log)](results/select_index_vs_sans_index.png)
 
 | | |
 |---|---|
-| ![insertion](results/insert.svg) | ![scan](results/scan.svg) |
-| ![égalité](results/equality.svg) | ![intervalle](results/range.svg) |
+| ![SELECT linéaire](results/select_linear.png) | ![Intervalle](results/range.png) |
+| ![Insertion](results/insert.png) | ![Effet du cache](results/scan_cache.png) |
 
 ### Interprétation
 
-1. **Insertion, liste chaînée contre tableau dynamique.** Le temps d'une
-   insertion naïve croît linéairement avec N (pente 1 en échelle log-log),
-   donc la construction complète est en O(N²). Une insertion optimisée a un
-   coût constant d'environ 50 ns. À N = 200 000, l'écart est d'un facteur
-   **environ 2 000**. Le doublement de capacité garantit au plus 2N copies au
-   total.
-2. **Full scan et effet du cache.** Les deux versions sont en O(N), mais le
-   tableau contigu est environ 2,5 fois plus rapide. Deux raisons : un accès
-   séquentiel que le préchargeur matériel anticipe, au lieu de suivre des
-   pointeurs, et une boucle spécialisée par type qui évite de tester le type à
-   chaque ligne. À noter : l'écart est modéré parce que `malloc` place ici les
-   nœuds successifs presque côte à côte. Dans un tas fragmenté par des
-   insertions et suppressions mêlées, la liste chaînée serait bien plus lente.
-3. **Index de hachage.** Le temps reste quasi constant (de 0,03 à 0,12 µs)
-   pendant que N est multiplié par 1 000. La légère hausse au-delà de 200 000
-   lignes vient des défauts de cache : l'index ne tient plus dans les caches
-   L2/L3. Le coût reste O(1) en nombre d'opérations, mais chaque accès mémoire
-   coûte plus cher. Face au full scan à 10⁶ lignes, le gain est d'un facteur
-   **environ 7 800**.
-4. **Hash contre B+ tree pour l'égalité.** Le B+ tree est 2 à 3 fois plus
-   lent, conformément à O(1) contre O(log N), mais il sait aussi traiter les
-   intervalles.
-5. **Intervalles.** Le B+ tree est en O(log N + k). Avec 1 % de lignes
-   sélectionnées, le coût est dominé par k (10 000 résultats à 10⁶ lignes),
-   ce qui donne environ 30 fois mieux que le full scan. Plus la requête est
-   sélective, plus l'écart grandit.
-6. **Les index ne dépendent pas du stockage.** Les recherches par index ont le
-   même coût dans les deux versions. En revanche, **lire** les lignes trouvées
-   coûte O(N) par ligne avec la liste chaînée (`get_row`) : la liste chaînée
-   annule l'intérêt de l'index dès qu'on veut récupérer les données.
+1. **`SELECT WHERE` sur colonne sans index contre colonne avec index.** Sur une
+   colonne non indexée (`id_sans_idx`), le moteur parcourt toutes les lignes en
+   $O(N)$ : le temps explose linéairement jusqu'à **1 153 µs** pour 10⁶ lignes.
+   Sur la colonne indexée (`id_idx`), le temps reste quasi plat : **0,12 µs** en
+   Hash ($O(1)$) et **0,29 µs** en B+ tree ($O(\log N)$), soit un gain d'un
+   facteur **~9 400** à 1 million de lignes.
+2. **Insertion, liste chaînée contre tableau dynamique.** Le temps d'une
+   insertion naïve croît linéairement avec $N$, donc la construction complète
+   est en $O(N^2)$. Une insertion optimisée reste constante autour de 50 ns
+   (facteur **~1 500** à $N = 200\,000$).
+3. **Full scan et effet du cache CPU.** Sans index, les deux stockages sont en
+   $O(N)$, mais le tableau contigu est ~2 à 2,5 fois plus rapide que la liste
+   chaînée grâce à la localité spatiale en cache et à la boucle spécialisée par
+   type.
+4. **Requêtes par intervalle (`<`, `>`, `<=`, `>=`).** Le Hash ne peut pas
+   répondre aux inégalités (le hachage casse l'ordre). Le B+ tree descend en
+   $O(\log N)$ jusqu'à la première feuille puis parcourt les feuilles chaînées en
+   $O(k)$, soit **~36 fois plus rapide** que la colonne sans index pour 1 % de
+   lignes sélectionnées.
 
 ## Optimisations par rapport à l'implémentation naïve
 
