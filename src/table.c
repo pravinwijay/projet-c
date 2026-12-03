@@ -41,10 +41,10 @@ bool insert_row(Table* table, const Value* values) {
     const Value* stored_row = storage_insert(table, values);
     size_t row_id = table->row_count++;
 
-    /* 3. Mise à jour automatique de tous les index existants sur la table */
+    /* 3. Mise à jour automatique de tous les index existants (Hash et B+ Tree) */
     for (size_t i = 0; i < table->index_count; i++) {
-        HashIndex* idx = table->indexes[i];
-        hash_index_insert(idx, stored_row[idx->column_index], row_id);
+        TableIndex* idx = &table->indexes[i];
+        index_insert_entry(idx, stored_row[idx->column_index], row_id);
     }
     return true;
 }
@@ -61,7 +61,7 @@ void resultset_add(ResultSet* rs, size_t row_id) {
 void free_table(Table* table) {
     if (!table) return;
     for (size_t i = 0; i < table->index_count; i++) {
-        free_hash_index(table->indexes[i]);
+        free_table_index(&table->indexes[i]);
     }
     storage_free(table);
     free(table->schema.columns);

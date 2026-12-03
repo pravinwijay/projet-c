@@ -51,23 +51,24 @@ const Value* get_row(const Table* table, size_t row_id) {
     return &data[row_id * table->schema.column_count]; /* O(1) */
 }
 
-void storage_scan(const Table* table, size_t col_idx, Value target, ResultSet* rs) {
+void storage_scan(const Table* table, size_t col_idx, Value min_val, Value max_val, ResultSet* rs) {
     size_t ncols = table->schema.column_count;
     const Value* data = (const Value*)table->storage;
 
     /* Lecture contiguë en mémoire : très rapide grâce au cache CPU */
     for (size_t id = 0; id < table->row_count; id++) {
-        if (compare_values(data[id * ncols + col_idx], target)) {
+        Value v = data[id * ncols + col_idx];
+        if (value_cmp(v, min_val) >= 0 && value_cmp(v, max_val) <= 0) {
             resultset_add(rs, id);
         }
     }
 }
 
-void storage_fill_index(const Table* table, HashIndex* index) {
+void storage_fill_index(const Table* table, TableIndex* index) {
     size_t ncols = table->schema.column_count;
     const Value* data = (const Value*)table->storage;
     for (size_t id = 0; id < table->row_count; id++) {
-        hash_index_insert(index, data[id * ncols + index->column_index], id);
+        index_insert_entry(index, data[id * ncols + index->column_index], id);
     }
 }
 

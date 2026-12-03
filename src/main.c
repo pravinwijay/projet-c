@@ -25,15 +25,16 @@ int main(void) {
     print_results(t, r1);
     free_result(&r1);
 
-    printf("\n--- 2. Création d'un index sur 'nom' puis recherche (Hash O(1)) ---\n");
-    create_index(t, "nom");
+    printf("\n--- 2. Création d'un index HASH sur 'nom' (égalité O(1)) ---\n");
+    create_index(t, "nom", INDEX_HASH);
+    insert_row(t, (Value[]){ val_int(4), val_str("Alice"), val_float(5100.00f) });
     ResultSet r2 = select_values(t, "nom", val_str("Alice"));
     print_results(t, r2);
     free_result(&r2);
 
-    printf("\n--- 3. Insertion d'une nouvelle 'Alice' (mise à jour auto de l'index) ---\n");
-    insert_row(t, (Value[]){ val_int(4), val_str("Alice"), val_float(5100.00f) });
-    ResultSet r3 = select_values(t, "nom", val_str("Alice"));
+    printf("\n--- 3. Création d'un index B+ TREE sur 'salaire' (intervalle O(log N + k), trié) ---\n");
+    create_index(t, "salaire", INDEX_BTREE);
+    ResultSet r3 = select_range(t, "salaire", val_float(3000.0f), val_float(5000.0f));
     print_results(t, r3);
     free_result(&r3);
 

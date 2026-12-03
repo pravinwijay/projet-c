@@ -15,7 +15,6 @@ static unsigned long hash_djb2(const char* str) {
     return hash;
 }
 
-/* Calcule un indice de bucket pour n'importe quel type de valeur */
 static size_t hash_value(Value v, size_t bucket_count) {
     unsigned long h = 0;
     switch (v.type) {
@@ -39,7 +38,6 @@ static size_t hash_value(Value v, size_t bucket_count) {
     return h % bucket_count;
 }
 
-/* Double le nombre de buckets quand le taux de remplissage dépasse 75 % */
 static void rehash(HashIndex* index) {
     size_t new_count = index->bucket_count * 2;
     IndexEntry** new_buckets = calloc(new_count, sizeof(IndexEntry*));
@@ -59,8 +57,16 @@ static void rehash(HashIndex* index) {
     index->bucket_count = new_count;
 }
 
+HashIndex* hash_index_create(void) {
+    HashIndex* index = malloc(sizeof(HashIndex));
+    index->bucket_count = INITIAL_BUCKETS;
+    index->entry_count  = 0;
+    index->buckets      = calloc(INITIAL_BUCKETS, sizeof(IndexEntry*));
+    return index;
+}
+
 void hash_index_insert(HashIndex* index, Value key, size_t row_id) {
-    /* Redimensionnement dynamique pour garder O(1) en moyenne */
+    /* Redimensionnement dynamique quand le remplissage dépasse 75 % */
     if ((index->entry_count + 1) * 4 > index->bucket_count * 3) {
         rehash(index);
     }
@@ -72,30 +78,6 @@ void hash_index_insert(HashIndex* index, Value key, size_t row_id) {
     entry->next   = index->buckets[b];
     index->buckets[b] = entry;
     index->entry_count++;
-}
-
-bool create_index(Table* table, const char* column_name) {
-    if (!table || !column_name || table->index_count >= MAX_INDEXES) return false;
-
-    int col_idx = find_column(table, column_name);
-    if (col_idx < 0) return false;
-
-    /* Évite de créer deux fois le même index sur la même colonne */
-    for (size_t i = 0; i < table->index_count; i++) {
-        if (table->indexes[i]->column_index == col_idx) return false;
-    }
-
-    HashIndex* index = malloc(sizeof(HashIndex));
-    index->column_index = col_idx;
-    index->bucket_count = INITIAL_BUCKETS;
-    index->entry_count  = 0;
-    index->buckets      = calloc(INITIAL_BUCKETS, sizeof(IndexEntry*));
-
-    /* Indexe toutes les lignes déjà présentes dans la table : O(N) */
-    storage_fill_index(table, index);
-
-    table->indexes[table->index_count++] = index;
-    return true;
 }
 
 void hash_index_lookup(const HashIndex* index, Value target, ResultSet* rs) {
@@ -122,4 +104,46 @@ void free_hash_index(HashIndex* index) {
     }
     free(index->buckets);
     free(index);
+}
+
+/* ---------------- Fonctions communes aux deux types d'index ---------------- */
+
+void index_insert_entry(TableIndex* idx, Value key, size_t row_id) {
+    if (idx->type == INDEX_HASH) {
+        hash_index_insert((HashIndex*)idx->ptr, key, row_id);
+    } else {
+        btree_insert((BTreeIndex*)idx->ptr, key, row_id);
+    }
+}
+
+bool create_index(Table* table, const char* column_name, IndexType type) {
+    if (!table || !column_name || table->index_count >= MAX_INDEXES) return false;
+
+    int col_idx = find_column(table, column_name);
+    if (col_idx < 0) return false;
+
+    /* Refuse un doublon exact (même colonne ET même type d'index) */
+    for (size_t i = 0; i < table->index_count; i++) {
+        if (table->indexes[i].column_index == col_idx && table->indexes[i].type == type) {
+            return false;
+        }
+    }
+
+    TableIndex* idx = &table->indexes[table->index_count];
+    idx->type         = type;
+    idx->column_index = col_idx;
+    idx->ptr          = (type == INDEX_HASH) ? (void*)hash_index_create() : (void*)btree_create();
+
+    /* Indexe toutes les lignes déjà présentes dans la table */
+    storage_fill_index(table, idx);
+    table->index_count++;
+    return true;
+}
+
+void free_table_index(TableIndex* idx) {
+    if (idx->type == INDEX_HASH) {
+        free_hash_index((HashIndex*)idx->ptr);
+    } else {
+        free_btree_index((BTreeIndex*)idx->ptr);
+    }
 }

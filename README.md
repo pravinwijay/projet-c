@@ -1,6 +1,6 @@
 # SGBD relationnel simplifié en C
 
-Implémentation en C11 d'un système de gestion de base de données relationnelle en mémoire avec typage fort (`INT`, `FLOAT`, `STRING`, `BOOL`), gestion d'index par table de hachage dynamique, et comparaison de performance entre **deux structures de stockage** (une naïve sous-optimale et une optimisée).
+Implémentation en C11 d'un système de gestion de base de données relationnelle en mémoire avec typage fort (`INT`, `FLOAT`, `STRING`, `BOOL`), deux types d'index (**Table de hachage dynamique** et **Arbre B+**), et comparaison de performance entre **deux structures de stockage** (une naïve sous-optimale et une optimisée).
 
 ---
 
@@ -23,19 +23,20 @@ Chaque binaire est compilé en deux variantes à partir du même moteur :
 
 ```text
 include/
-  types.h          Types de données (Value, Column, Schema, Table, ResultSet)
+  types.h          Types de données (Value, Column, Schema, IndexType, Table, ResultSet)
   table.h          Création de table, insertion et interface de stockage
-  index.h          Index par table de hachage dynamique
-  query.h          Sélection de lignes (select_values) et affichage
+  index.h          Interfaces des index Hash et B+ Tree
+  query.h          Sélection par égalité (select_values) et intervalle (select_range)
 src/
   table.c          Logique commune des tables + vérification du schéma
   storage_naive.c  Stockage sous-optimal : liste simplement chaînée
   storage_opt.c    Stockage optimal : tableau dynamique (realloc x2)
-  index_hash.c     Table de hachage avec redimensionnement automatique
-  query.c          Choix automatique : Index Hash O(1) ou Full Scan O(N)
+  index_hash.c     Index par table de hachage dynamique (rehash à 75 %)
+  index_btree.c    Index par Arbre B+ (16 clés/nœud, feuilles chaînées)
+  query.c          Choix automatique : Hash O(1) -> B+ Tree O(log N) -> Full Scan O(N)
   main.c           Exemple simple d'utilisation
 tests/
-  test_db.c        Tests unitaires (vérification avec assert)
+  test_db.c        Tests unitaires (Hash + B+ Tree + intervalles)
 bench/
   bench.c          Mesures de temps en fonction de la taille N de la table
   plot.py          Script Python (matplotlib) traçant les graphiques PNG
@@ -48,15 +49,19 @@ bench/
 
 ```c
 Column cols[] = { {"id", TYPE_INT}, {"nom", TYPE_STRING}, {"salaire", TYPE_FLOAT} };
-
 Table* t = create_table_struct("Employes", cols, 3);
+
 insert_row(t, (Value[]){ val_int(1), val_str("Alice"), val_float(4500.50f) });
 
-create_index(t, "nom");   // Crée un index de hachage dynamique sur "nom"
+create_index(t, "nom", INDEX_HASH);       // Égalité rapide en O(1)
+create_index(t, "salaire", INDEX_BTREE);  // Égalité et intervalles en O(log N)
 
-ResultSet rs = select_values(t, "nom", val_str("Alice"));
-print_results(t, rs);
-free_result(&rs);
+ResultSet r1 = select_values(t, "nom", val_str("Alice"));
+ResultSet r2 = select_range(t, "salaire", val_float(3000.0f), val_float(5000.0f));
+
+print_results(t, r2);
+free_result(&r1);
+free_result(&r2);
 free_table(t);
 ```
 
@@ -71,66 +76,74 @@ free_table(t);
   - Les maillons étant dispersés en mémoire, un parcours complet provoque des sauts de pointeurs (*pointer chasing*) défavorables au cache CPU.
 - **Implémentation optimale (`storage_opt.c`) — Tableau dynamique contigu :**
   - Toutes les lignes sont stockées côte à côte dans un seul bloc mémoire (`Value*`).
-  - Quand le tableau est plein, sa capacité est **doublée** (`realloc` $\times 2$) : l'insertion s'effectue directement à la fin en **$O(1)$ amorti** (et **$O(N)$** pour $N$ lignes).
-  - La contiguïté mémoire permet au cache du processeur de précharger les lignes suivantes lors d'un parcours séquentiel, et permet un accès direct `get_row(id)` en **$O(1)$**.
+  - Quand le tableau est plein, sa capacité est **doublée** (`realloc` $\times 2$) : l'insertion s'effectue directement à la fin en **$O(1)$ amorti**.
+  - La contiguïté mémoire accélère les parcours séquentiels grâce au cache CPU et offre un accès direct `get_row(id)` en **$O(1)$**.
 
-### 2. Indexation (`index_hash.c`)
-- **Table de hachage dynamique** associant chaque valeur de la colonne indexée à son numéro de ligne (`row_id`).
-- Gère tous les types du schéma (`djb2` pour les chaînes, hachage multiplicatif pour `INT` et `FLOAT`).
-- **Redimensionnement automatique (*rehash*)** : dès que le facteur de charge dépasse **75 %**, le nombre de *buckets* double afin de maintenir des listes de collision très courtes et garantir une recherche en **$O(1)$ en moyenne**.
-- **Mise à jour automatique** : chaque appel à `insert_row` met immédiatement à jour les index existants de la table.
+### 2. Deux structures d'index complémentaires
+- **Table de hachage dynamique (`index_hash.c`) :**
+  - Idéale pour les recherches d'égalité (`WHERE col = x`) en **$O(1)$ en moyenne**.
+  - Redimensionnement automatique (*rehash* $\times 2$) dès que le taux de remplissage dépasse **75 %**.
+  - *Limite :* le hachage casse l'ordre des valeurs, il ne peut donc pas traiter les intervalles.
+- **Arbre B+ simplifié (`index_btree.c`) :**
+  - Arbre équilibré contenant jusqu'à 16 clés triées par nœud (très faible hauteur en $O(\log N)$).
+  - Toutes les entrées `(clé, row_id)` sont dans les feuilles en bas, et **les feuilles sont chaînées entre elles** (`next`), ce qui permet de répondre aux requêtes par intervalle (`select_range`) en **$O(\log N + k)$** dans l'ordre trié.
 
-### 3. Autres optimisations par rapport à une approche naïve
-- **Choix automatique dans `select_values`** : si la colonne ciblée possède un index, la recherche passe par la table de hachage en $O(1)$ ; sinon elle effectue un parcours complet (*Full Table Scan*) en $O(N)$.
-- **Résolution unique du nom de colonne** : `strcmp` sur le nom de colonne est exécuté une seule fois avant la recherche, et non à chaque ligne parcourue.
-- **Séparation recherche / affichage** : `select_values` retourne un `ResultSet` d'identifiants de lignes sans faire de `printf`, ce qui permet de mesurer les performances réelles sans le coût d'affichage terminal.
+### 3. Autres optimisations
+- **Aiguillage automatique dans `query.c`** : `select_values` choisit prioritairement l'index Hash ($O(1)$), sinon le B+ Tree ($O(\log N)$), sinon un *Full Scan* ($O(N)$). `select_range` utilise automatiquement le B+ Tree s'il existe.
+- **Mise à jour incrémentale** : `insert_row` met à jour tous les index de la table à chaque insertion.
+- **Séparation recherche / affichage** (`ResultSet`) et résolution unique du nom de colonne avant la recherche.
 
 ---
 
 ## Complexité des opérations
 
-Soit $N$ le nombre de lignes dans la table et $C$ le nombre de colonnes :
+Soit $N$ le nombre de lignes, $C$ le nombre de colonnes et $k$ le nombre de résultats retournés :
 
 | Opération | Version Naïve (Liste chaînée) | Version Optimisée (Tableau dynamique) |
 |---|---|---|
 | `create_table_struct` | $O(C)$ | $O(C)$ |
 | `insert_row` (sans index) | **$O(N)$** | **$O(1)$ amorti** |
 | Insertion de $N$ lignes | **$O(N^2)$** | **$O(N)$** |
-| Mise à jour d'un index à l'insertion | $O(1)$ amorti | $O(1)$ amorti |
-| `create_index` (sur table existante) | $O(N)$ | $O(N)$ |
+| Mise à jour index à l'insertion | $+O(1)$ (Hash) / $+O(\log N)$ (B+ Tree) | $+O(1)$ (Hash) / $+O(\log N)$ (B+ Tree) |
+| `create_index` | $O(N)$ (Hash) / $O(N \log N)$ (B+ Tree) | $O(N)$ (Hash) / $O(N \log N)$ (B+ Tree) |
 | `get_row(row_id)` | **$O(N)$** | **$O(1)$** |
 | `select_values` **sans index** | **$O(N)$** (mémoire dispersée) | **$O(N)$** (mémoire contiguë, cache CPU) |
-| `select_values` **avec index Hash** | **$O(1)$ en moyenne** ($O(N)$ pire cas) | **$O(1)$ en moyenne** ($O(N)$ pire cas) |
+| `select_values` **avec B+ Tree** | **$O(\log N + k)$** | **$O(\log N + k)$** |
+| `select_values` **avec Hash** | **$O(1 + k)$ en moyenne** | **$O(1 + k)$ en moyenne** |
+| `select_range` **avec B+ Tree** | **$O(\log N + k)$** | **$O(\log N + k)$** |
 
 ---
 
 ## Analyse de performance et graphiques (Python / `matplotlib`)
 
 Protocole (`bench/bench.c`, compilé en `-O3`) :
-- Une même table possède deux colonnes contenant **exactement les mêmes entiers** : `id_idx` (avec index) et `id_sans_idx` (sans index).
-- On mesure le temps moyen par opération (en microsecondes µs) lorsque la taille $N$ de la table varie de $1\,000$ à $500\,000$ lignes.
+- Une même table possède des colonnes contenant **exactement les mêmes données** : sans index (`id_sans_idx`), avec B+ Tree (`id_btree`) et avec Hash (`id_hash`).
+- On mesure le temps moyen par opération (µs) pour $N$ allant de $1\,000$ à $500\,000$ lignes.
 
 | Opération (µs / opération) | $N = 1\,000$ | $N = 10\,000$ | $N = 100\,000$ | $N = 500\,000$ |
 |---|---|---|---|---|
-| `insert_row` — **Naïf** (liste chaînée) | 1,29 µs | 5,06 µs | **38,38 µs** | *(trop long : $O(N^2)$)* |
-| `insert_row` — **Optimisé** (tableau dynamique) | 0,13 µs | 0,08 µs | **0,05 µs** | **0,05 µs** |
-| `SELECT WHERE` — **Colonne SANS index** (optimisé) | 1,51 µs | 10,61 µs | 71,04 µs | **694,88 µs** |
-| `SELECT WHERE` — **Colonne AVEC index** (optimisé) | 0,03 µs | 0,03 µs | 0,02 µs | **0,10 µs** |
+| `insert_row` — **Naïf** (liste chaînée) | 0,47 µs | 4,74 µs | **37,22 µs** | *(trop long : $O(N^2)$)* |
+| `insert_row` — **Optimisé** (tableau dynamique) | 0,04 µs | 0,01 µs | **0,01 µs** | **0,01 µs** |
+| `SELECT =` — **SANS index** (`Full Scan`) | 1,44 µs | 9,39 µs | 107,40 µs | **607,82 µs** |
+| `SELECT =` — **AVEC B+ Tree** ($O(\log N)$) | 0,07 µs | 0,08 µs | 0,13 µs | **0,33 µs** |
+| `SELECT =` — **AVEC Hash** ($O(1)$) | 0,03 µs | 0,02 µs | 0,04 µs | **0,11 µs** |
+| `SELECT intervalle` (~1 %) — **SANS index** | 1,98 µs | 13,54 µs | 136,54 µs | **707,80 µs** |
+| `SELECT intervalle` (~1 %) — **AVEC B+ Tree** | 0,08 µs | 0,33 µs | 2,27 µs | **15,79 µs** |
 
-### 1. `SELECT WHERE` : Colonne avec index vs Colonne sans index
+### 1. `SELECT WHERE` : Sans index vs B+ Tree vs Hash
 
 | Échelle log-log | Échelle linéaire |
 |---|---|
 | ![SELECT log](results/select_index_vs_sans_index.png) | ![SELECT linéaire](results/select_linear.png) |
 
-- **Colonne sans index (`Full Scan`) :** le temps de recherche grandit linéairement avec $N$ ($O(N)$), atteignant **~695 µs** à $500\,000$ lignes.
-- **Colonne avec index (`Hash`) :** le temps reste quasi constant autour de **0,02 à 0,10 µs** ($O(1)$), soit un gain d'un facteur **~7 000** à $500\,000$ lignes. La légère hausse au-delà de $200\,000$ lignes s'explique par la taille de l'index qui dépasse le cache du processeur et accède à la RAM.
+- **Sans index ($O(N)$) :** le temps grimpe linéairement jusqu'à **~608 µs** à $500\,000$ lignes.
+- **Avec B+ Tree ($O(\log N)$) :** ~0,33 µs à $500\,000$ lignes (**~1 840× plus rapide** que sans index).
+- **Avec Hash ($O(1)$) :** ~0,11 µs à $500\,000$ lignes (**~5 500× plus rapide** que sans index, et ~3× plus rapide que le B+ Tree sur une égalité stricte).
 
-### 2. Comparaison Naïf (Liste chaînée) vs Optimisé (Tableau dynamique)
+### 2. Requête par intervalle et comparaison Naïf vs Optimisé
 
-| Insertion d'une ligne | Parcours complet sans index (effet cache CPU) |
+| Intervalle (~1 % des lignes) : B+ Tree vs Sans index | Insertion : Liste chaînée vs Tableau dynamique |
 |---|---|
-| ![Insert](results/insert_naive_vs_opt.png) | ![Scan cache](results/scan_cache.png) |
+| ![Intervalle](results/range_btree_vs_sans_index.png) | ![Insert](results/insert_naive_vs_opt.png) |
 
-- **Insertion :** la liste chaînée croît en $O(N)$ par insertion (~38 µs à $100\,000$ lignes), tandis que le tableau dynamique reste plat à **~0,05 µs** grâce au doublement de capacité (**~720× plus rapide** à $N = 100\,000$).
-- **Full Scan :** même sans index (deux algorithmes en $O(N)$), le tableau dynamique est plus rapide que la liste chaînée grâce à la **localité spatiale en cache CPU** (pas de sauts de pointeurs en mémoire).
+![Scan cache](results/scan_cache.png)

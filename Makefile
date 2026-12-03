@@ -3,7 +3,7 @@ CFLAGS  = -I./include -std=c11 -Wall -Wextra -Werror -Wpedantic
 DEBUG   = -g -fsanitize=address,undefined
 RELEASE = -O3
 
-CORE = src/table.c src/index_hash.c src/query.c
+CORE = src/table.c src/index_hash.c src/index_btree.c src/query.c
 HDRS = $(wildcard include/*.h)
 
 all: bin/demo_naive bin/demo_opt bin/test_naive bin/test_opt bin/bench_naive bin/bench_opt

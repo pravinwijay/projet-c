@@ -61,11 +61,12 @@ const Value* get_row(const Table* table, size_t row_id) {
     return cur->values;
 }
 
-void storage_scan(const Table* table, size_t col_idx, Value target, ResultSet* rs) {
+void storage_scan(const Table* table, size_t col_idx, Value min_val, Value max_val, ResultSet* rs) {
     size_t id = 0;
     const RowNode* cur = (const RowNode*)table->storage;
     while (cur != NULL) {
-        if (compare_values(cur->values[col_idx], target)) {
+        Value v = cur->values[col_idx];
+        if (value_cmp(v, min_val) >= 0 && value_cmp(v, max_val) <= 0) {
             resultset_add(rs, id);
         }
         cur = cur->next; /* Saut de pointeur coûteux pour le cache CPU */
@@ -73,11 +74,11 @@ void storage_scan(const Table* table, size_t col_idx, Value target, ResultSet* r
     }
 }
 
-void storage_fill_index(const Table* table, HashIndex* index) {
+void storage_fill_index(const Table* table, TableIndex* index) {
     size_t id = 0;
     const RowNode* cur = (const RowNode*)table->storage;
     while (cur != NULL) {
-        hash_index_insert(index, cur->values[index->column_index], id);
+        index_insert_entry(index, cur->values[index->column_index], id);
         cur = cur->next;
         id++;
     }

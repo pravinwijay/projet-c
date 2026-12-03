@@ -12,8 +12,8 @@ int    find_column(const Table* table, const char* column_name);
 /* Fonctions fournies par le moteur de stockage (storage_naive.c OU storage_opt.c) */
 const Value* storage_insert(Table* table, const Value* values);
 const Value* get_row(const Table* table, size_t row_id);
-void         storage_scan(const Table* table, size_t col_idx, Value target, ResultSet* rs);
-void         storage_fill_index(const Table* table, HashIndex* index);
+void         storage_scan(const Table* table, size_t col_idx, Value min_val, Value max_val, ResultSet* rs);
+void         storage_fill_index(const Table* table, TableIndex* index);
 void         storage_free(Table* table);
 const char*  storage_name(void);
 

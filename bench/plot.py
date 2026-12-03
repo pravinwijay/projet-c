@@ -45,31 +45,45 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
     d = load_csv(csv_path)
 
-    # Graphique 1 : SELECT WHERE colonne SANS index vs AVEC index (échelle log-log)
+    # Graphique 1 : SELECT WHERE égalité — Sans index vs B+ Tree vs Hash (log-log)
     save_plot(
-        "SELECT WHERE : Colonne SANS index vs Colonne AVEC index",
+        "SELECT WHERE col = x : Sans index vs B+ Tree vs Hash",
         "Temps moyen par requête (µs, log)",
         [
             ("Colonne SANS index — Full Scan O(N)", d[("opt", "select_sans_index")], "#d62728", "o"),
-            ("Colonne AVEC index Hash — O(1)", d[("opt", "select_avec_index")], "#2ca02c", "s"),
+            ("Colonne AVEC index B+ Tree — O(log N)", d[("opt", "select_btree")], "#ff7f0e", "^"),
+            ("Colonne AVEC index Hash — O(1)", d[("opt", "select_hash")], "#2ca02c", "s"),
         ],
         f"{out_dir}/select_index_vs_sans_index.png",
         logy=True,
     )
 
-    # Graphique 2 : Même comparaison en échelle linéaire pour visualiser l'explosion O(N)
+    # Graphique 2 : Même comparaison en échelle linéaire
     save_plot(
-        "SELECT WHERE (échelle linéaire : explosion sans index)",
+        "SELECT WHERE col = x (échelle linéaire : explosion sans index)",
         "Temps moyen par requête (µs)",
         [
             ("Colonne SANS index — Full Scan O(N)", d[("opt", "select_sans_index")], "#d62728", "o"),
-            ("Colonne AVEC index Hash — O(1)", d[("opt", "select_avec_index")], "#2ca02c", "s"),
+            ("Colonne AVEC index B+ Tree — O(log N)", d[("opt", "select_btree")], "#ff7f0e", "^"),
+            ("Colonne AVEC index Hash — O(1)", d[("opt", "select_hash")], "#2ca02c", "s"),
         ],
         f"{out_dir}/select_linear.png",
         logy=False,
     )
 
-    # Graphique 3 : Insertion Naïve (Liste chaînée) vs Optimisée (Tableau dynamique)
+    # Graphique 3 : Requête par intervalle (~1 % des lignes) — Sans index vs B+ Tree
+    save_plot(
+        "SELECT par intervalle (~1 % des lignes) : Sans index vs B+ Tree",
+        "Temps moyen par requête (µs, log)",
+        [
+            ("Colonne SANS index — Full Scan O(N)", d[("opt", "range_sans_index")], "#d62728", "o"),
+            ("Colonne AVEC index B+ Tree — O(log N + k)", d[("opt", "range_btree")], "#1f77b4", "^"),
+        ],
+        f"{out_dir}/range_btree_vs_sans_index.png",
+        logy=True,
+    )
+
+    # Graphique 4 : Insertion Naïve (Liste chaînée) vs Optimisée (Tableau dynamique)
     save_plot(
         "INSERT : Liste chaînée (naïf) vs Tableau dynamique (optimisé)",
         "Temps moyen par insertion (µs, log)",
@@ -81,7 +95,7 @@ def main():
         logy=True,
     )
 
-    # Graphique 4 : Full Scan Naïf vs Optimisé (effet de la localité cache CPU)
+    # Graphique 5 : Full Scan Naïf vs Optimisé (effet du cache CPU)
     save_plot(
         "SELECT sans index : Liste chaînée vs Tableau contigu (effet du cache CPU)",
         "Temps moyen par requête (µs, log)",
