@@ -4,12 +4,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
 
-#define NAME_MAX_LEN 64
+#define MAX_INDEXES 8
 
-/* ------------------------------------------------------------------ */
-/* Types de données supportés                                         */
-/* ------------------------------------------------------------------ */
 typedef enum {
     TYPE_INT,
     TYPE_FLOAT,
@@ -17,7 +15,6 @@ typedef enum {
     TYPE_BOOL
 } DataType;
 
-/* Valeur typée (tagged union) : 16 octets sur une machine 64 bits. */
 typedef struct {
     DataType type;
     union {
@@ -29,7 +26,7 @@ typedef struct {
 } Value;
 
 typedef struct {
-    char     name[NAME_MAX_LEN];
+    char     name[64];
     DataType type;
 } Column;
 
@@ -38,43 +35,41 @@ typedef struct {
     size_t  column_count;
 } Schema;
 
-/* ------------------------------------------------------------------ */
-/* Requêtes                                                           */
-/* ------------------------------------------------------------------ */
-typedef enum {
-    OP_EQ,  /* =  */
-    OP_LT,  /* <  */
-    OP_LE,  /* <= */
-    OP_GT,  /* >  */
-    OP_GE   /* >= */
-} CompareOp;
-
-typedef enum {
-    DB_OK = 0,
-    DB_ERR_ARG,      /* argument invalide (NULL, plan impossible, ...) */
-    DB_ERR_TYPE,     /* type de valeur différent du schéma             */
-    DB_ERR_COLUMN,   /* colonne inconnue                               */
-    DB_ERR_FULL,     /* trop d'index sur la table                      */
-    DB_ERR_EXISTS    /* index déjà existant                            */
-} DbStatus;
-
-/* Résultat d'un SELECT : liste d'identifiants de lignes (row_id).
- * La recherche est séparée de l'affichage (print_results). */
+/* Résultat d'un SELECT : tableau d'identifiants de lignes (row_id) */
 typedef struct {
-    size_t*  row_ids;
-    size_t   count;
-    size_t   capacity;
-    DbStatus status;
+    size_t* row_ids;
+    size_t  count;
+    size_t  capacity;
 } ResultSet;
 
-/* ------------------------------------------------------------------ */
-/* Constructeurs pratiques                                            */
-/* ------------------------------------------------------------------ */
-static inline Value val_int(int32_t v)   { Value x; x.type = TYPE_INT;    x.as.int_val = v;    return x; }
-static inline Value val_float(float v)   { Value x; x.type = TYPE_FLOAT;  x.as.float_val = v;  return x; }
-static inline Value val_bool(bool v)     { Value x; x.type = TYPE_BOOL;   x.as.bool_val = v;   return x; }
-static inline Value val_str(const char* s) {
-    Value x; x.type = TYPE_STRING; x.as.string_val = (char*)s; return x;
+typedef struct HashIndex HashIndex;
+
+typedef struct {
+    char       name[64];
+    Schema     schema;
+    void*      storage;      /* RowNode* (naïf) ou Value* (optimisé) */
+    size_t     row_count;
+    size_t     capacity;     /* utilisé par le tableau dynamique     */
+    HashIndex* indexes[MAX_INDEXES];
+    size_t     index_count;
+} Table;
+
+/* Constructeurs pratiques pour créer une Value facilement */
+static inline Value val_int(int32_t v)     { Value x; x.type = TYPE_INT;    x.as.int_val = v;          return x; }
+static inline Value val_float(float v)     { Value x; x.type = TYPE_FLOAT;  x.as.float_val = v;        return x; }
+static inline Value val_bool(bool v)       { Value x; x.type = TYPE_BOOL;   x.as.bool_val = v;         return x; }
+static inline Value val_str(const char* s) { Value x; x.type = TYPE_STRING; x.as.string_val = (char*)s; return x; }
+
+/* Comparaison d'égalité entre deux valeurs */
+static inline bool compare_values(Value a, Value b) {
+    if (a.type != b.type) return false;
+    switch (a.type) {
+        case TYPE_INT:    return a.as.int_val == b.as.int_val;
+        case TYPE_FLOAT:  return a.as.float_val == b.as.float_val;
+        case TYPE_STRING: return strcmp(a.as.string_val, b.as.string_val) == 0;
+        case TYPE_BOOL:   return a.as.bool_val == b.as.bool_val;
+    }
+    return false;
 }
 
 #endif

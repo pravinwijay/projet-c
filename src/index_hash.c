@@ -1,103 +1,125 @@
-/*
- * Index de hachage avec chaînage et redimensionnement automatique.
- *
- * Optimisations par rapport à la v1 (10 buckets fixes, malloc par entrée) :
- *  - Facteur de charge maintenu <= 0,75 : le nombre de buckets double
- *    quand il est dépassé -> chaînes de longueur moyenne O(1).
- *  - Nombre de buckets = puissance de 2 : `hash & mask` au lieu de `%`.
- *  - Les entrées sont dans un tableau contigu ; les chaînes de collision
- *    sont des indices (pas des pointeurs) : un seul realloc, pas de malloc
- *    par entrée, et le rehash ne déplace aucune entrée.
- *  - Le hash complet est mémorisé dans l'entrée : on évite les strcmp
- *    inutiles et le rehash ne recalcule rien.
- *
- * Complexités : insertion O(1) amortie, recherche O(1 + k) en moyenne
- * (k = nombre de résultats), O(N) dans le pire cas (toutes les clés en collision).
- */
+#include <stdlib.h>
+#include <string.h>
 #include "index.h"
-#include "value.h"
+#include "table.h"
 
-#define NIL               SIZE_MAX
-#define INITIAL_BUCKETS   16
-#define MAX_LOAD_NUM      3     /* facteur de charge max = 3/4 */
-#define MAX_LOAD_DEN      4
+#define INITIAL_BUCKETS 16
 
-typedef struct {
-    Value    key;
-    uint64_t hash;
-    size_t   row_id;
-    size_t   next;      /* indice de l'entrée suivante dans le même bucket */
-} HashEntry;
-
-struct HashIndex {
-    size_t*    buckets;       /* tête de chaîne de chaque bucket (indice ou NIL) */
-    size_t     bucket_count;  /* puissance de 2 */
-    HashEntry* entries;
-    size_t     count;
-    size_t     capacity;
-};
-
-static void fill_nil(size_t* b, size_t n) {
-    for (size_t i = 0; i < n; i++) b[i] = NIL;
+/* Hachage djb2 classique pour les chaînes de caractères */
+static unsigned long hash_djb2(const char* str) {
+    unsigned long hash = 5381;
+    int c;
+    while ((c = (unsigned char)*str++)) {
+        hash = ((hash << 5) + hash) + (unsigned long)c;
+    }
+    return hash;
 }
 
-HashIndex* hash_index_create(void) {
-    HashIndex* h = (HashIndex*)xcalloc(1, sizeof *h);
-    h->bucket_count = INITIAL_BUCKETS;
-    h->buckets = (size_t*)xmalloc(h->bucket_count * sizeof(size_t));
-    fill_nil(h->buckets, h->bucket_count);
-    return h;
+/* Calcule un indice de bucket pour n'importe quel type de valeur */
+static size_t hash_value(Value v, size_t bucket_count) {
+    unsigned long h = 0;
+    switch (v.type) {
+        case TYPE_INT:
+            h = (unsigned long)(uint32_t)v.as.int_val * 2654435761UL;
+            break;
+        case TYPE_FLOAT: {
+            uint32_t bits = 0;
+            float f = (v.as.float_val == 0.0f) ? 0.0f : v.as.float_val;
+            memcpy(&bits, &f, sizeof(bits));
+            h = (unsigned long)bits * 2654435761UL;
+            break;
+        }
+        case TYPE_STRING:
+            h = hash_djb2(v.as.string_val);
+            break;
+        case TYPE_BOOL:
+            h = v.as.bool_val ? 1UL : 0UL;
+            break;
+    }
+    return h % bucket_count;
 }
 
-/* Double le nombre de buckets et reconstruit les chaînes : O(N). */
-static void rehash(HashIndex* h) {
-    size_t new_count = h->bucket_count * 2;
-    h->buckets = (size_t*)xrealloc(h->buckets, new_count * sizeof(size_t));
-    h->bucket_count = new_count;
-    fill_nil(h->buckets, new_count);
-    size_t mask = new_count - 1;
-    for (size_t i = 0; i < h->count; i++) {
-        size_t b = (size_t)(h->entries[i].hash & mask);
-        h->entries[i].next = h->buckets[b];
-        h->buckets[b] = i;
+/* Double le nombre de buckets quand le taux de remplissage dépasse 75 % */
+static void rehash(HashIndex* index) {
+    size_t new_count = index->bucket_count * 2;
+    IndexEntry** new_buckets = calloc(new_count, sizeof(IndexEntry*));
+
+    for (size_t i = 0; i < index->bucket_count; i++) {
+        IndexEntry* entry = index->buckets[i];
+        while (entry != NULL) {
+            IndexEntry* next = entry->next;
+            size_t b = hash_value(entry->key, new_count);
+            entry->next = new_buckets[b];
+            new_buckets[b] = entry;
+            entry = next;
+        }
+    }
+    free(index->buckets);
+    index->buckets = new_buckets;
+    index->bucket_count = new_count;
+}
+
+void hash_index_insert(HashIndex* index, Value key, size_t row_id) {
+    /* Redimensionnement dynamique pour garder O(1) en moyenne */
+    if ((index->entry_count + 1) * 4 > index->bucket_count * 3) {
+        rehash(index);
+    }
+
+    size_t b = hash_value(key, index->bucket_count);
+    IndexEntry* entry = malloc(sizeof(IndexEntry));
+    entry->key    = key;
+    entry->row_id = row_id;
+    entry->next   = index->buckets[b];
+    index->buckets[b] = entry;
+    index->entry_count++;
+}
+
+bool create_index(Table* table, const char* column_name) {
+    if (!table || !column_name || table->index_count >= MAX_INDEXES) return false;
+
+    int col_idx = find_column(table, column_name);
+    if (col_idx < 0) return false;
+
+    /* Évite de créer deux fois le même index sur la même colonne */
+    for (size_t i = 0; i < table->index_count; i++) {
+        if (table->indexes[i]->column_index == col_idx) return false;
+    }
+
+    HashIndex* index = malloc(sizeof(HashIndex));
+    index->column_index = col_idx;
+    index->bucket_count = INITIAL_BUCKETS;
+    index->entry_count  = 0;
+    index->buckets      = calloc(INITIAL_BUCKETS, sizeof(IndexEntry*));
+
+    /* Indexe toutes les lignes déjà présentes dans la table : O(N) */
+    storage_fill_index(table, index);
+
+    table->indexes[table->index_count++] = index;
+    return true;
+}
+
+void hash_index_lookup(const HashIndex* index, Value target, ResultSet* rs) {
+    size_t b = hash_value(target, index->bucket_count);
+    const IndexEntry* entry = index->buckets[b];
+
+    while (entry != NULL) {
+        if (compare_values(entry->key, target)) {
+            resultset_add(rs, entry->row_id);
+        }
+        entry = entry->next;
     }
 }
 
-void hash_index_insert(HashIndex* h, const Value* key, size_t row_id) {
-    if ((h->count + 1) * MAX_LOAD_DEN > h->bucket_count * MAX_LOAD_NUM)
-        rehash(h);
-    if (h->count == h->capacity) {
-        h->capacity = h->capacity ? h->capacity * 2 : INITIAL_BUCKETS;
-        h->entries = (HashEntry*)xrealloc(h->entries, h->capacity * sizeof(HashEntry));
+void free_hash_index(HashIndex* index) {
+    if (!index) return;
+    for (size_t i = 0; i < index->bucket_count; i++) {
+        IndexEntry* entry = index->buckets[i];
+        while (entry != NULL) {
+            IndexEntry* next = entry->next;
+            free(entry);
+            entry = next;
+        }
     }
-    uint64_t hv = value_hash(key);
-    size_t b = (size_t)(hv & (h->bucket_count - 1));
-
-    HashEntry* e = &h->entries[h->count];
-    e->key    = *key;
-    e->hash   = hv;
-    e->row_id = row_id;
-    e->next   = h->buckets[b];
-    h->buckets[b] = h->count;
-    h->count++;
-}
-
-void hash_index_lookup(const HashIndex* h, const Value* key, ResultSet* out) {
-    uint64_t hv = value_hash(key);
-    size_t i = h->buckets[hv & (h->bucket_count - 1)];
-    while (i != NIL) {
-        const HashEntry* e = &h->entries[i];
-        if (e->hash == hv && value_compare(&e->key, key) == 0)
-            resultset_push(out, e->row_id);
-        i = e->next;
-    }
-}
-
-size_t hash_index_bucket_count(const HashIndex* h) { return h->bucket_count; }
-
-void hash_index_destroy(HashIndex* h) {
-    if (!h) return;
-    free(h->buckets);
-    free(h->entries);
-    free(h);
+    free(index->buckets);
+    free(index);
 }

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Trace les courbes de performance avec matplotlib (PNG) à partir du CSV
-généré par le benchmark C, et produit un tableau récapitulatif Markdown."""
+"""Génère les graphiques de performance avec matplotlib à partir du CSV."""
 import csv
 import os
 import sys
@@ -11,117 +10,89 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 
-def load(path):
-    data = defaultdict(list)  # (backend, op) -> [(n, us)]
+def load_csv(path):
+    data = defaultdict(list)
     with open(path) as f:
         for row in csv.DictReader(f):
             backend = "naive" if row["backend"].startswith("naive") else "opt"
             data[(backend, row["operation"])].append((int(row["n"]), float(row["us_par_op"])))
-    for k in data:
-        data[k].sort()
     return data
 
 
-def plot_chart(title, ylabel, series, out_path, logy=True):
-    fig, ax = plt.subplots(figsize=(7.5, 4.6), dpi=150)
-    markers = ["o", "s", "^", "D"]
-    for i, (label, pts, color) in enumerate(series):
-        if not pts:
-            continue
+def save_plot(title, ylabel, curves, filename, logy=True):
+    plt.figure(figsize=(7.5, 4.5), dpi=150)
+    for label, pts, color, marker in curves:
         xs = [x for x, _ in pts]
         ys = [y for _, y in pts]
-        ax.plot(xs, ys, marker=markers[i % len(markers)], linewidth=2,
-                markersize=5, label=label, color=color)
+        plt.plot(xs, ys, marker=marker, linewidth=2, label=label, color=color)
 
-    ax.set_xscale("log")
+    plt.xscale("log")
     if logy:
-        ax.set_yscale("log")
-    ax.set_title(title, fontsize=12, fontweight="bold")
-    ax.set_xlabel("Taille de la table N (nombre de lignes, échelle log)")
-    ax.set_ylabel(ylabel)
-    ax.grid(True, which="both", linestyle="--", alpha=0.4)
-    ax.legend()
-    fig.tight_layout()
-    fig.savefig(out_path)
-    plt.close(fig)
+        plt.yscale("log")
+    plt.title(title, fontweight="bold")
+    plt.xlabel("Taille de la table N (nombre de lignes, échelle log)")
+    plt.ylabel(ylabel)
+    plt.grid(True, which="both", linestyle="--", alpha=0.4)
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig(filename)
+    plt.close()
 
 
 def main():
     csv_path = sys.argv[1]
-    out = sys.argv[2] if len(sys.argv) > 2 else "results"
-    os.makedirs(out, exist_ok=True)
-    data = load(csv_path)
-    d = lambda b, op: data.get((b, op), [])
+    out_dir = sys.argv[2] if len(sys.argv) > 2 else "results"
+    os.makedirs(out_dir, exist_ok=True)
+    d = load_csv(csv_path)
 
-    # 1. Comparaison principale attendue par le prof : SELECT WHERE avec vs sans index (égalité)
-    plot_chart(
-        "SELECT WHERE col = x : colonne SANS index vs AVEC index",
+    # Graphique 1 : SELECT WHERE colonne SANS index vs AVEC index (échelle log-log)
+    save_plot(
+        "SELECT WHERE : Colonne SANS index vs Colonne AVEC index",
         "Temps moyen par requête (µs, log)",
         [
-            ("Colonne SANS index — Full Scan O(N)", d("opt", "select_eq_sans_index"), "#d62728"),
-            ("Colonne AVEC index B+ tree — O(log N)", d("opt", "select_eq_btree"), "#ff7f0e"),
-            ("Colonne AVEC index Hash — O(1)", d("opt", "select_eq_hash"), "#2ca02c"),
+            ("Colonne SANS index — Full Scan O(N)", d[("opt", "select_sans_index")], "#d62728", "o"),
+            ("Colonne AVEC index Hash — O(1)", d[("opt", "select_avec_index")], "#2ca02c", "s"),
         ],
-        f"{out}/select_index_vs_sans_index.png",
+        f"{out_dir}/select_index_vs_sans_index.png",
+        logy=True,
     )
 
-    # 2. Même comparaison en échelle linéaire sur Y pour voir visuellement l'explosion O(N) vs plat O(1)
-    plot_chart(
-        "SELECT WHERE col = x (échelle linéaire : explosion sans index)",
+    # Graphique 2 : Même comparaison en échelle linéaire pour visualiser l'explosion O(N)
+    save_plot(
+        "SELECT WHERE (échelle linéaire : explosion sans index)",
         "Temps moyen par requête (µs)",
         [
-            ("Colonne SANS index — Full Scan O(N)", d("opt", "select_eq_sans_index"), "#d62728"),
-            ("Colonne AVEC index Hash — O(1)", d("opt", "select_eq_hash"), "#2ca02c"),
+            ("Colonne SANS index — Full Scan O(N)", d[("opt", "select_sans_index")], "#d62728", "o"),
+            ("Colonne AVEC index Hash — O(1)", d[("opt", "select_avec_index")], "#2ca02c", "s"),
         ],
-        f"{out}/select_linear.png",
+        f"{out_dir}/select_linear.png",
         logy=False,
     )
 
-    # 3. Requête par intervalle : colonne sans index vs B+ tree
-    plot_chart(
-        "SELECT WHERE salaire < 1585 (~1 % des lignes) : SANS index vs B+ tree",
-        "Temps moyen par requête (µs, log)",
-        [
-            ("Colonne SANS index — Full Scan O(N)", d("opt", "select_range_sans_index"), "#d62728"),
-            ("Colonne AVEC index B+ tree — O(log N + k)", d("opt", "select_range_btree"), "#1f77b4"),
-        ],
-        f"{out}/range.png",
-    )
-
-    # 4. Comparaison structure sous-optimale vs optimale : insertion
-    plot_chart(
-        "Insertion d'une ligne : Liste chaînée (naïf) vs Tableau dynamique (opt)",
+    # Graphique 3 : Insertion Naïve (Liste chaînée) vs Optimisée (Tableau dynamique)
+    save_plot(
+        "INSERT : Liste chaînée (naïf) vs Tableau dynamique (optimisé)",
         "Temps moyen par insertion (µs, log)",
         [
-            ("Liste chaînée — O(N) par insertion", d("naive", "insert"), "#d62728"),
-            ("Tableau dynamique — O(1) amorti", d("opt", "insert"), "#1f77b4"),
+            ("Naïf : Liste chaînée — O(N)", d[("naive", "insert")], "#d62728", "o"),
+            ("Optimisé : Tableau dynamique — O(1) amorti", d[("opt", "insert")], "#1f77b4", "s"),
         ],
-        f"{out}/insert.png",
+        f"{out_dir}/insert_naive_vs_opt.png",
+        logy=True,
     )
 
-    # 5. Full scan : liste chaînée vs tableau contigu (effet du cache CPU)
-    plot_chart(
-        "Full Scan (sans index) : Liste chaînée vs Tableau contigu",
+    # Graphique 4 : Full Scan Naïf vs Optimisé (effet de la localité cache CPU)
+    save_plot(
+        "SELECT sans index : Liste chaînée vs Tableau contigu (effet du cache CPU)",
         "Temps moyen par requête (µs, log)",
         [
-            ("Liste chaînée (pointer chasing)", d("naive", "select_eq_sans_index"), "#d62728"),
-            ("Tableau dynamique contigu (cache-friendly)", d("opt", "select_eq_sans_index"), "#1f77b4"),
+            ("Naïf : Liste chaînée (sauts de pointeurs)", d[("naive", "select_sans_index")], "#d62728", "o"),
+            ("Optimisé : Tableau contigu (cache CPU)", d[("opt", "select_sans_index")], "#1f77b4", "s"),
         ],
-        f"{out}/scan_cache.png",
+        f"{out_dir}/scan_cache.png",
+        logy=True,
     )
-
-    # Tableau Markdown récapitulatif
-    ops = sorted({op for _, op in data})
-    ns = sorted({n for s in data.values() for n, _ in s})
-    with open(f"{out}/summary.md", "w") as f:
-        f.write("| operation | backend | " + " | ".join(f"N={n:,}".replace(",", " ") for n in ns) + " |\n")
-        f.write("|---|---|" + "---|" * len(ns) + "\n")
-        for op in ops:
-            for b in ("naive", "opt"):
-                m = dict(d(b, op))
-                if m:
-                    f.write(f"| {op} | {b} | " + " | ".join(f"{m[n]:.3f}" if n in m else "-" for n in ns) + " |\n")
-    print(f"Graphiques matplotlib PNG et summary.md écrits dans {out}/")
+    print(f"Graphiques PNG générés dans {out_dir}/")
 
 
 if __name__ == "__main__":

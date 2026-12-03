@@ -3,34 +3,24 @@
 
 #include "types.h"
 
-/*
- * Les index stockent des couples (clé, row_id).
- * Les clés de type chaîne pointent vers la chaîne possédée par le stockage
- * (pas de copie) : elle reste valide tant que la table existe.
- */
+/* Maillon d'une chaîne de collision dans la table de hachage */
+typedef struct IndexEntry {
+    Value              key;
+    size_t             row_id;
+    struct IndexEntry* next;
+} IndexEntry;
 
-typedef enum {
-    INDEX_HASH,   /* égalité en O(1) moyen              */
-    INDEX_BTREE   /* égalité et intervalles en O(log N) */
-} IndexKind;
+/* Index par table de hachage dynamique */
+struct HashIndex {
+    int          column_index;
+    size_t       bucket_count;
+    size_t       entry_count;
+    IndexEntry** buckets;
+};
 
-/* ---------------- Index de hachage (chaînage, redimensionnement) ---------------- */
-typedef struct HashIndex HashIndex;
-
-HashIndex* hash_index_create(void);
-void       hash_index_insert(HashIndex* h, const Value* key, size_t row_id);
-void       hash_index_lookup(const HashIndex* h, const Value* key, ResultSet* out);
-size_t     hash_index_bucket_count(const HashIndex* h);
-void       hash_index_destroy(HashIndex* h);
-
-/* ---------------- Index B+ tree ---------------- */
-typedef struct BTree BTree;
-
-BTree*     btree_create(void);
-void       btree_insert(BTree* t, const Value* key, size_t row_id);
-/* Résultats triés par clé croissante. */
-void       btree_search(const BTree* t, CompareOp op, const Value* key, ResultSet* out);
-size_t     btree_height(const BTree* t);
-void       btree_destroy(BTree* t);
+bool create_index(Table* table, const char* column_name);
+void hash_index_insert(HashIndex* index, Value key, size_t row_id);
+void hash_index_lookup(const HashIndex* index, Value target, ResultSet* rs);
+void free_hash_index(HashIndex* index);
 
 #endif

@@ -1,91 +1,99 @@
 /*
- * Stockage NAÏF (volontairement sous-optimal) : liste simplement chaînée.
- *
- *  - Pas de pointeur de queue  -> insertion en fin de liste en O(N),
- *                                  donc N insertions en O(N²).
- *  - 2 allocations par ligne    -> nœud + tableau de valeurs, dispersés
- *                                  dans le tas (mauvaise localité cache).
- *  - Pas d'accès direct         -> get(row_id) en O(N).
- *  - Scan : O(N) mais chaque ligne coûte 2 déréférencements de pointeur
- *    ("pointer chasing"), défavorable au préchargement du processeur.
+ * Implémentation SOUS-OPTIMALE (naïve) : Liste simplement chaînée.
+ * - Insertion à la fin sans pointeur de queue -> O(N) par insertion (O(N²) pour N lignes).
+ * - Deux malloc par ligne -> mémoire dispersée, nombreux défauts de cache CPU lors d'un scan.
+ * - Accès à une ligne par son numéro get_row(id) -> O(N).
  */
-#include "storage.h"
-#include "value.h"
+#include <stdlib.h>
+#include <string.h>
+#include "table.h"
+#include "index.h"
 
 typedef struct RowNode {
     Value*          values;
     struct RowNode* next;
 } RowNode;
 
-struct Storage {
-    RowNode* head;
-    size_t   column_count;
-    size_t   row_count;
-};
-
-const char* storage_backend_name(void) { return "naive (liste chainee)"; }
-
-Storage* storage_create(size_t column_count) {
-    Storage* s = (Storage*)xcalloc(1, sizeof *s);
-    s->column_count = column_count;
-    return s;
+static char* dup_str(const char* s) {
+    size_t len = strlen(s) + 1;
+    char* copy = malloc(len);
+    memcpy(copy, s, len);
+    return copy;
 }
 
-const Value* storage_append(Storage* s, const Value* values) {
-    RowNode* node = (RowNode*)xmalloc(sizeof *node);
-    node->values  = (Value*)xmalloc(sizeof(Value) * s->column_count);
-    node->next    = NULL;
+const char* storage_name(void) {
+    return "naive (liste chainee)";
+}
 
-    for (size_t i = 0; i < s->column_count; i++) {
-        node->values[i] = values[i];
-        if (values[i].type == TYPE_STRING)
-            node->values[i].as.string_val = xstrdup(values[i].as.string_val);
+const Value* storage_insert(Table* table, const Value* values) {
+    size_t ncols = table->schema.column_count;
+
+    RowNode* new_node = malloc(sizeof(RowNode));
+    new_node->values  = malloc(sizeof(Value) * ncols);
+    new_node->next    = NULL;
+
+    for (size_t i = 0; i < ncols; i++) {
+        new_node->values[i] = values[i];
+        if (values[i].type == TYPE_STRING) {
+            new_node->values[i].as.string_val = dup_str(values[i].as.string_val);
+        }
     }
 
-    /* Parcours en O(N) jusqu'au dernier nœud (aucun pointeur de queue). */
-    if (s->head == NULL) {
-        s->head = node;
+    /* Parcours naïf en O(N) jusqu'à la fin de la liste */
+    if (table->storage == NULL) {
+        table->storage = new_node;
     } else {
-        RowNode* cur = s->head;
-        while (cur->next != NULL) cur = cur->next;
-        cur->next = node;
+        RowNode* cur = (RowNode*)table->storage;
+        while (cur->next != NULL) {
+            cur = cur->next;
+        }
+        cur->next = new_node;
     }
-    s->row_count++;
-    return node->values;
+    return new_node->values;
 }
 
-const Value* storage_get(const Storage* s, size_t row_id) {
-    if (row_id >= s->row_count) return NULL;
-    const RowNode* cur = s->head;
-    for (size_t i = 0; i < row_id; i++) cur = cur->next;   /* O(N) */
+const Value* get_row(const Table* table, size_t row_id) {
+    if (row_id >= table->row_count) return NULL;
+    const RowNode* cur = (const RowNode*)table->storage;
+    for (size_t i = 0; i < row_id; i++) {
+        cur = cur->next;
+    }
     return cur->values;
 }
 
-void storage_foreach(const Storage* s, RowVisitor visit, void* ctx) {
+void storage_scan(const Table* table, size_t col_idx, Value target, ResultSet* rs) {
     size_t id = 0;
-    for (const RowNode* cur = s->head; cur; cur = cur->next)
-        visit(id++, cur->values, ctx);
-}
-
-void storage_scan(const Storage* s, size_t column, CompareOp op,
-                  const Value* target, ResultSet* out) {
-    size_t id = 0;
-    for (const RowNode* cur = s->head; cur; cur = cur->next, id++) {
-        if (value_matches(&cur->values[column], op, target))
-            resultset_push(out, id);
+    const RowNode* cur = (const RowNode*)table->storage;
+    while (cur != NULL) {
+        if (compare_values(cur->values[col_idx], target)) {
+            resultset_add(rs, id);
+        }
+        cur = cur->next; /* Saut de pointeur coûteux pour le cache CPU */
+        id++;
     }
 }
 
-void storage_destroy(Storage* s) {
-    if (!s) return;
-    RowNode* cur = s->head;
-    while (cur) {
+void storage_fill_index(const Table* table, HashIndex* index) {
+    size_t id = 0;
+    const RowNode* cur = (const RowNode*)table->storage;
+    while (cur != NULL) {
+        hash_index_insert(index, cur->values[index->column_index], id);
+        cur = cur->next;
+        id++;
+    }
+}
+
+void storage_free(Table* table) {
+    RowNode* cur = (RowNode*)table->storage;
+    while (cur != NULL) {
         RowNode* next = cur->next;
-        for (size_t i = 0; i < s->column_count; i++)
-            if (cur->values[i].type == TYPE_STRING) free(cur->values[i].as.string_val);
+        for (size_t i = 0; i < table->schema.column_count; i++) {
+            if (table->schema.columns[i].type == TYPE_STRING) {
+                free(cur->values[i].as.string_val);
+            }
+        }
         free(cur->values);
         free(cur);
         cur = next;
     }
-    free(s);
 }
